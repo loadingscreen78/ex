@@ -1,0 +1,1378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Netflix RecSys — ETL Pipeline Demo</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,600;1,9..40,300&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --red: #E50914;
+    --red-dim: #8B0000;
+    --gold: #F5C842;
+    --teal: #00C9A7;
+    --blue: #4F9CF9;
+    --purple: #A855F7;
+    --bg: #0A0A0F;
+    --bg2: #111118;
+    --bg3: #1A1A25;
+    --glass: rgba(255,255,255,0.04);
+    --border: rgba(255,255,255,0.08);
+    --text: #E8E8F0;
+    --muted: #6B6B80;
+    --font-display: 'Bebas Neue', sans-serif;
+    --font-body: 'DM Sans', sans-serif;
+    --font-mono: 'DM Mono', monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-body);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ─── NOISE OVERLAY ─── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    pointer-events: none; z-index: 0; opacity: 0.6;
+  }
+
+  /* ─── HERO HEADER ─── */
+  .hero {
+    position: relative;
+    padding: 48px 40px 32px;
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .hero::after {
+    content: '';
+    position: absolute;
+    top: -60px; left: -60px;
+    width: 400px; height: 400px;
+    background: radial-gradient(circle, rgba(229,9,20,0.15) 0%, transparent 70%);
+    pointer-events: none;
+  }
+  .hero-badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(229,9,20,0.15);
+    border: 1px solid rgba(229,9,20,0.4);
+    border-radius: 4px;
+    padding: 4px 12px;
+    font-family: var(--font-mono); font-size: 11px; letter-spacing: 2px;
+    color: var(--red); text-transform: uppercase; margin-bottom: 16px;
+  }
+  .hero-badge::before { content: '●'; animation: pulse-dot 1.5s ease-in-out infinite; }
+  @keyframes pulse-dot { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+  .hero h1 {
+    font-family: var(--font-display);
+    font-size: clamp(42px, 7vw, 88px);
+    line-height: 0.95;
+    letter-spacing: 1px;
+    color: #fff;
+  }
+  .hero h1 span { color: var(--red); }
+  .hero-sub {
+    margin-top: 12px;
+    font-size: 14px; color: var(--muted); letter-spacing: 0.5px;
+    font-family: var(--font-mono);
+  }
+  .hero-stats {
+    display: flex; gap: 32px; margin-top: 24px; flex-wrap: wrap;
+  }
+  .hero-stat { display: flex; flex-direction: column; gap: 2px; }
+  .hero-stat-val { font-family: var(--font-display); font-size: 28px; color: var(--gold); }
+  .hero-stat-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; font-family: var(--font-mono); }
+
+  /* ─── PIPELINE PROGRESS BAR ─── */
+  .pipeline-nav {
+    position: sticky; top: 0; z-index: 100;
+    background: rgba(10,10,15,0.95);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--border);
+    padding: 0 40px;
+    display: flex; align-items: stretch;
+    overflow-x: auto;
+  }
+  .pipeline-nav::-webkit-scrollbar { height: 2px; }
+  .pipeline-nav::-webkit-scrollbar-track { background: transparent; }
+  .pipeline-nav::-webkit-scrollbar-thumb { background: var(--red); }
+
+  .phase-tab {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 14px 20px; gap: 4px;
+    cursor: pointer; position: relative;
+    transition: all 0.2s ease;
+    border-bottom: 3px solid transparent;
+    white-space: nowrap; min-width: 120px;
+    background: none; border-top: none; border-left: none; border-right: none;
+    font-family: var(--font-body);
+  }
+  .phase-tab:hover { background: var(--glass); }
+  .phase-tab.active { border-bottom-color: var(--red); }
+  .phase-tab.completed { border-bottom-color: var(--teal); }
+  .phase-tab .tab-num {
+    font-family: var(--font-mono); font-size: 10px; color: var(--muted); letter-spacing: 1px;
+  }
+  .phase-tab .tab-label { font-size: 12px; font-weight: 600; color: var(--text); text-transform: uppercase; letter-spacing: 0.5px; }
+  .phase-tab.active .tab-label { color: var(--red); }
+  .phase-tab.completed .tab-label { color: var(--teal); }
+  .phase-tab .tab-check { font-size: 10px; color: var(--teal); opacity: 0; transition: opacity 0.3s; }
+  .phase-tab.completed .tab-check { opacity: 1; }
+
+  /* ─── MAIN LAYOUT ─── */
+  .main {
+    display: grid;
+    grid-template-columns: 1fr 380px;
+    gap: 0;
+    min-height: calc(100vh - 200px);
+  }
+
+  /* ─── STAGE AREA (left) ─── */
+  .stage {
+    padding: 40px;
+    border-right: 1px solid var(--border);
+    position: relative;
+  }
+
+  /* Phase header */
+  .phase-header {
+    display: flex; align-items: flex-start; gap: 20px; margin-bottom: 32px;
+  }
+  .phase-icon {
+    width: 64px; height: 64px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 28px; flex-shrink: 0;
+    border: 1px solid;
+    position: relative; overflow: hidden;
+  }
+  .phase-icon::after {
+    content: ''; position: absolute; inset: 0;
+    background: inherit; filter: blur(20px); opacity: 0.3; transform: scale(2);
+  }
+  .phase-title-block {}
+  .phase-etl-tag {
+    font-family: var(--font-mono); font-size: 10px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 2px; margin-bottom: 4px;
+  }
+  .phase-title {
+    font-family: var(--font-display); font-size: 42px; line-height: 1;
+    color: #fff; letter-spacing: 0.5px;
+  }
+  .phase-subtitle { font-size: 13px; color: var(--muted); margin-top: 4px; font-family: var(--font-mono); }
+
+  /* ─── EVENT STREAM VISUALIZER ─── */
+  .event-stream {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 24px;
+  }
+  .event-stream-header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg3);
+  }
+  .es-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .es-title { font-family: var(--font-mono); font-size: 12px; color: var(--muted); flex:1; }
+  .es-status { font-family: var(--font-mono); font-size: 10px; padding: 2px 8px; border-radius: 3px; }
+  .es-status.idle { background: rgba(107,107,128,0.2); color: var(--muted); }
+  .es-status.running { background: rgba(0,201,167,0.15); color: var(--teal); animation: blink 1s infinite; }
+  .es-status.done { background: rgba(0,201,167,0.15); color: var(--teal); }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.5} }
+
+  .event-log {
+    padding: 16px;
+    min-height: 200px; max-height: 280px;
+    overflow-y: auto;
+    font-family: var(--font-mono); font-size: 12px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .event-log::-webkit-scrollbar { width: 4px; }
+  .event-log::-webkit-scrollbar-track { background: transparent; }
+  .event-log::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  .log-line {
+    display: flex; gap: 10px; align-items: flex-start;
+    opacity: 0; transform: translateX(-8px);
+    animation: log-in 0.3s ease forwards;
+  }
+  @keyframes log-in { to { opacity: 1; transform: translateX(0); } }
+  .log-time { color: var(--muted); flex-shrink: 0; }
+  .log-tag {
+    flex-shrink: 0; padding: 1px 6px; border-radius: 3px; font-size: 10px;
+    font-weight: 500; letter-spacing: 0.5px;
+  }
+  .log-tag.info { background: rgba(79,156,249,0.2); color: var(--blue); }
+  .log-tag.warn { background: rgba(245,200,66,0.2); color: var(--gold); }
+  .log-tag.ok   { background: rgba(0,201,167,0.2); color: var(--teal); }
+  .log-tag.err  { background: rgba(229,9,20,0.2); color: var(--red); }
+  .log-tag.proc { background: rgba(168,85,247,0.2); color: var(--purple); }
+  .log-msg { color: var(--text); line-height: 1.5; }
+  .log-msg .val { color: var(--gold); }
+  .log-msg .key { color: var(--teal); }
+  .log-msg .err-text { color: var(--red); }
+
+  /* ─── DATA CARDS ─── */
+  .data-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .data-card {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; position: relative; overflow: hidden;
+    transition: border-color 0.3s, transform 0.3s;
+  }
+  .data-card.active {
+    border-color: var(--teal);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 32px rgba(0,201,167,0.1);
+  }
+  .data-card.error { border-color: var(--red); }
+  .data-card.warn { border-color: var(--gold); }
+  .dc-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; font-family: var(--font-mono); margin-bottom: 6px; }
+  .dc-value { font-family: var(--font-display); font-size: 32px; color: var(--text); line-height: 1; }
+  .dc-value.teal { color: var(--teal); }
+  .dc-value.gold { color: var(--gold); }
+  .dc-value.red { color: var(--red); }
+  .dc-delta { font-size: 11px; margin-top: 4px; font-family: var(--font-mono); }
+  .dc-delta.pos { color: var(--teal); }
+  .dc-delta.neg { color: var(--red); }
+  .dc-bar {
+    position: absolute; bottom: 0; left: 0; right: 0; height: 3px;
+    background: var(--border);
+  }
+  .dc-bar-fill { height: 100%; background: var(--teal); transition: width 1s ease; }
+  .data-card.error .dc-bar-fill { background: var(--red); }
+  .data-card.warn .dc-bar-fill { background: var(--gold); }
+
+  /* ─── FEATURE TABLE ─── */
+  .feature-table {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    margin-bottom: 24px;
+  }
+  .ft-header {
+    display: grid; gap: 0;
+    background: var(--bg3); border-bottom: 1px solid var(--border);
+  }
+  .ft-row {
+    display: grid;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    transition: background 0.2s;
+  }
+  .ft-row:last-child { border-bottom: none; }
+  .ft-row:hover { background: var(--glass); }
+  .ft-row.head { background: var(--bg3); font-family: var(--font-mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+  .ft-row.highlight { background: rgba(0,201,167,0.07); }
+  .ft-cell { font-family: var(--font-mono); }
+  .ft-cell.name { color: var(--blue); }
+  .ft-cell.val { color: var(--gold); }
+  .ft-cell.type { color: var(--purple); }
+  .ft-cell.note { color: var(--muted); font-size: 11px; }
+
+  /* ─── USER PROFILE VISUAL ─── */
+  .user-profile {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px; margin-bottom: 24px;
+    display: flex; gap: 20px; align-items: center;
+  }
+  .user-avatar {
+    width: 56px; height: 56px; border-radius: 10px; flex-shrink: 0;
+    background: linear-gradient(135deg, #E50914, #8B0000);
+    display: flex; align-items: center; justify-content: center;
+    font-family: var(--font-display); font-size: 24px; color: #fff;
+    border: 2px solid rgba(229,9,20,0.4);
+  }
+  .user-info { flex: 1; }
+  .user-name { font-weight: 600; font-size: 16px; margin-bottom: 4px; }
+  .user-meta { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .user-tags { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .user-tag {
+    font-family: var(--font-mono); font-size: 10px; padding: 2px 8px; border-radius: 3px;
+    background: rgba(79,156,249,0.15); color: var(--blue); border: 1px solid rgba(79,156,249,0.3);
+  }
+
+  /* ─── ACTION BUTTON ─── */
+  .action-btn {
+    width: 100%; padding: 16px 24px;
+    background: var(--red); border: none;
+    border-radius: 8px; cursor: pointer;
+    font-family: var(--font-display); font-size: 22px; letter-spacing: 1px;
+    color: #fff; position: relative; overflow: hidden;
+    transition: all 0.2s ease;
+    display: flex; align-items: center; justify-content: center; gap: 12px;
+  }
+  .action-btn::before {
+    content: ''; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
+    transform: translateX(-100%);
+    transition: transform 0.6s ease;
+  }
+  .action-btn:hover { background: #ff1a24; transform: translateY(-1px); box-shadow: 0 8px 32px rgba(229,9,20,0.4); }
+  .action-btn:hover::before { transform: translateX(100%); }
+  .action-btn:active { transform: translateY(0); }
+  .action-btn:disabled { background: var(--bg3); color: var(--muted); cursor: not-allowed; transform: none; box-shadow: none; }
+  .action-btn .btn-icon { font-size: 20px; }
+  .btn-sub { font-family: var(--font-mono); font-size: 11px; color: rgba(255,255,255,0.6); font-weight: 400; letter-spacing: 0; margin-top: 2px; text-align: center; }
+
+  /* ─── SIDEBAR ─── */
+  .sidebar { padding: 32px 28px; display: flex; flex-direction: column; gap: 20px; }
+
+  .sidebar-section {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  }
+  .ss-header {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 10px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 1.5px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .ss-header::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .ss-body { padding: 16px; }
+
+  /* Progress steps */
+  .progress-steps { display: flex; flex-direction: column; gap: 0; }
+  .prog-step {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 10px 0; position: relative;
+  }
+  .prog-step:not(:last-child)::after {
+    content: ''; position: absolute; left: 11px; top: 34px; bottom: 0;
+    width: 1px; background: var(--border);
+  }
+  .prog-step.completed:not(:last-child)::after { background: var(--teal); }
+  .prog-step.active:not(:last-child)::after { background: linear-gradient(var(--teal), var(--border)); }
+  .prog-dot {
+    width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; margin-top: 2px;
+    border: 2px solid var(--border); display: flex; align-items: center; justify-content: center;
+    font-size: 10px; font-family: var(--font-mono);
+    transition: all 0.3s ease;
+    background: var(--bg);
+    color: var(--muted);
+  }
+  .prog-step.active .prog-dot { border-color: var(--red); color: var(--red); background: rgba(229,9,20,0.1); animation: ring-pulse 1.5s ease infinite; }
+  .prog-step.completed .prog-dot { border-color: var(--teal); color: var(--teal); background: rgba(0,201,167,0.1); }
+  @keyframes ring-pulse { 0%,100%{box-shadow:0 0 0 0 rgba(229,9,20,0.3)} 50%{box-shadow:0 0 0 6px rgba(229,9,20,0)} }
+  .prog-info {}
+  .prog-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .prog-step.active .prog-name { color: var(--red); }
+  .prog-step.completed .prog-name { color: var(--teal); }
+  .prog-desc { font-size: 11px; color: var(--muted); font-family: var(--font-mono); margin-top: 2px; }
+
+  /* Mini metrics */
+  .mini-metrics { display: flex; flex-direction: column; gap: 10px; }
+  .mm-row { display: flex; justify-content: space-between; align-items: center; }
+  .mm-label { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .mm-val { font-family: var(--font-mono); font-size: 13px; font-weight: 500; }
+  .mm-val.teal { color: var(--teal); }
+  .mm-val.gold { color: var(--gold); }
+  .mm-val.red { color: var(--red); }
+  .mm-val.blue { color: var(--blue); }
+
+  /* Recommendation output cards */
+  .rec-cards { display: flex; flex-direction: column; gap: 8px; }
+  .rec-card {
+    display: flex; gap: 12px; align-items: center;
+    padding: 10px 12px;
+    background: var(--bg3); border: 1px solid var(--border); border-radius: 8px;
+    transition: all 0.3s ease;
+    opacity: 0; transform: translateY(8px);
+  }
+  .rec-card.visible { opacity: 1; transform: translateY(0); }
+  .rec-thumb {
+    width: 40px; height: 54px; border-radius: 4px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px;
+  }
+  .rec-info { flex: 1; min-width: 0; }
+  .rec-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rec-meta { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .rec-score {
+    font-family: var(--font-display); font-size: 20px; color: var(--gold); flex-shrink: 0;
+  }
+
+  /* ─── PHASE CONTENT AREAS ─── */
+  .phase-content { display: none; }
+  .phase-content.active { display: block; }
+
+  /* Flow diagram */
+  .flow-diagram {
+    display: flex; align-items: center; gap: 0; margin-bottom: 24px;
+    overflow-x: auto; padding-bottom: 8px;
+  }
+  .flow-node {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 12px 16px; min-width: 100px;
+    background: var(--bg3); border: 1px solid var(--border); border-radius: 8px;
+    font-size: 11px; text-align: center; flex-shrink: 0;
+    transition: all 0.3s ease;
+    font-family: var(--font-mono);
+  }
+  .flow-node.lit {
+    border-color: var(--teal);
+    box-shadow: 0 0 20px rgba(0,201,167,0.15);
+    color: var(--teal);
+  }
+  .flow-node .fn-icon { font-size: 22px; }
+  .flow-node .fn-label { color: var(--muted); font-size: 10px; }
+  .flow-node.lit .fn-label { color: var(--teal); }
+  .flow-arrow {
+    width: 32px; height: 2px; background: var(--border); flex-shrink: 0;
+    position: relative;
+  }
+  .flow-arrow::after {
+    content: ''; position: absolute; right: -4px; top: -4px;
+    border: 5px solid transparent; border-left-color: var(--border);
+  }
+  .flow-arrow.lit { background: var(--teal); }
+  .flow-arrow.lit::after { border-left-color: var(--teal); }
+
+  /* Sampling visual */
+  .sampling-grid {
+    display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px;
+    margin-bottom: 16px;
+  }
+  .sg-cell {
+    aspect-ratio: 1; border-radius: 2px; background: var(--bg3);
+    transition: all 0.3s ease;
+  }
+  .sg-cell.pos { background: var(--teal); box-shadow: 0 0 6px rgba(0,201,167,0.4); }
+  .sg-cell.neg { background: var(--red); opacity: 0.6; }
+
+  /* Split bar */
+  .split-bar { height: 40px; border-radius: 6px; overflow: hidden; display: flex; margin-bottom: 8px; }
+  .split-seg { display: flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: 11px; transition: width 1s ease; }
+  .split-legend { display: flex; gap: 16px; font-family: var(--font-mono); font-size: 11px; }
+  .sl-item { display: flex; align-items: center; gap: 6px; }
+  .sl-dot { width: 10px; height: 10px; border-radius: 2px; }
+
+  /* ─── TYPEWRITER EFFECT ─── */
+  .typewriter { overflow: hidden; border-right: 2px solid var(--teal); white-space: nowrap; animation: typing 1s steps(40,end), blink-caret 0.75s step-end infinite; }
+  @keyframes typing { from{width:0} to{width:100%} }
+  @keyframes blink-caret { from,to{border-color:transparent} 50%{border-color:var(--teal)} }
+
+  /* ─── FINAL RESULTS ─── */
+  .final-results {
+    background: linear-gradient(135deg, rgba(229,9,20,0.05), rgba(245,200,66,0.05));
+    border: 1px solid rgba(245,200,66,0.2); border-radius: 12px; padding: 24px;
+    text-align: center; margin-bottom: 24px;
+  }
+  .fr-title { font-family: var(--font-display); font-size: 14px; letter-spacing: 2px; color: var(--gold); text-transform: uppercase; margin-bottom: 8px; }
+  .fr-main { font-family: var(--font-display); font-size: 56px; color: #fff; line-height: 1; }
+  .fr-main span { color: var(--gold); }
+  .fr-sub { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+  /* ─── COMPLETE OVERLAY ─── */
+  #complete-banner {
+    display: none;
+    position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+    background: var(--bg2); border: 1px solid var(--teal); border-radius: 12px;
+    padding: 16px 28px; z-index: 200;
+    box-shadow: 0 16px 64px rgba(0,201,167,0.2);
+    font-family: var(--font-mono); font-size: 13px; color: var(--teal);
+    animation: slide-up 0.4s ease;
+    text-align: center;
+  }
+  @keyframes slide-up { from{transform:translateX(-50%) translateY(20px);opacity:0} to{transform:translateX(-50%) translateY(0);opacity:1} }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+  @media (max-width: 900px) {
+    .main { grid-template-columns: 1fr; }
+    .sidebar { border-top: 1px solid var(--border); }
+    .hero { padding: 32px 20px 24px; }
+    .stage { padding: 24px 20px; }
+    .pipeline-nav { padding: 0 20px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- HERO -->
+<div class="hero">
+  <div class="hero-badge">live pipeline demo</div>
+  <h1>NETFLIX<br><span>RECSYS</span> ETL</h1>
+  <div class="hero-sub">extract · transform · load · train · recommend</div>
+  <div class="hero-stats">
+    <div class="hero-stat"><span class="hero-stat-val">500B</span><span class="hero-stat-lbl">events / day</span></div>
+    <div class="hero-stat"><span class="hero-stat-val">230M</span><span class="hero-stat-lbl">subscribers</span></div>
+    <div class="hero-stat"><span class="hero-stat-val">$1B</span><span class="hero-stat-lbl">retention value</span></div>
+    <div class="hero-stat"><span class="hero-stat-val">17K+</span><span class="hero-stat-lbl">catalog titles</span></div>
+  </div>
+</div>
+
+<!-- PIPELINE NAV -->
+<nav class="pipeline-nav" id="pipelineNav">
+  <button class="phase-tab active" data-phase="0" onclick="goPhase(0)">
+    <span class="tab-num">01</span><span class="tab-label">Extract</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="1" onclick="goPhase(1)">
+    <span class="tab-num">02</span><span class="tab-label">Validate</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="2" onclick="goPhase(2)">
+    <span class="tab-num">03</span><span class="tab-label">Clean</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="3" onclick="goPhase(3)">
+    <span class="tab-num">04</span><span class="tab-label">Feature Eng.</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="4" onclick="goPhase(4)">
+    <span class="tab-num">05</span><span class="tab-label">Neg. Sample</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="5" onclick="goPhase(5)">
+    <span class="tab-num">06</span><span class="tab-label">Temporal Split</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="6" onclick="goPhase(6)">
+    <span class="tab-num">07</span><span class="tab-label">Feature Store</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="7" onclick="goPhase(7)">
+    <span class="tab-num">08</span><span class="tab-label">Train</span><span class="tab-check">✓</span>
+  </button>
+  <button class="phase-tab" data-phase="8" onclick="goPhase(8)">
+    <span class="tab-num">09</span><span class="tab-label">Recommend</span><span class="tab-check">✓</span>
+  </button>
+</nav>
+
+<!-- MAIN -->
+<div class="main">
+  <!-- STAGE -->
+  <div class="stage" id="stageArea">
+
+    <!-- ═══ PHASE 0: EXTRACT ═══ -->
+    <div class="phase-content active" id="phase-0">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(229,9,20,0.1);border-color:rgba(229,9,20,0.4);color:var(--red);">📡</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 1 of 9</div>
+          <div class="phase-title">EXTRACT</div>
+          <div class="phase-subtitle">kafka ingestion · event streaming · multi-source pull</div>
+        </div>
+      </div>
+      <div class="user-profile">
+        <div class="user-avatar">A</div>
+        <div class="user-info">
+          <div class="user-name">Arjun M.  <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted);">user_id: NF_28834910</span></div>
+          <div class="user-meta">Chennai, IN · Premium · Member 4.2 yrs · 3 profiles</div>
+          <div class="user-tags">
+            <span class="user-tag">thriller</span>
+            <span class="user-tag">sci-fi</span>
+            <span class="user-tag">hindi-cinema</span>
+            <span class="user-tag">late-night viewer</span>
+          </div>
+        </div>
+      </div>
+      <div class="flow-diagram" id="flow0">
+        <div class="flow-node" id="fn-kafka"><span class="fn-icon">📨</span>Kafka Topics<span class="fn-label">click events</span></div>
+        <div class="flow-arrow"></div>
+        <div class="flow-node" id="fn-db"><span class="fn-icon">🗄️</span>Trans. DB<span class="fn-label">watch history</span></div>
+        <div class="flow-arrow"></div>
+        <div class="flow-node" id="fn-catalog"><span class="fn-icon">📋</span>Catalog API<span class="fn-label">item metadata</span></div>
+        <div class="flow-arrow"></div>
+        <div class="flow-node" id="fn-s3"><span class="fn-icon">☁️</span>S3 Archive<span class="fn-label">6-month logs</span></div>
+        <div class="flow-arrow"></div>
+        <div class="flow-node" id="fn-sink"><span class="fn-icon">⚡</span>Raw Events<span class="fn-label">4.2B rows</span></div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div>
+          <div class="es-dot" style="background:var(--gold)"></div>
+          <div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">kafka-consumer · topic: netflix.user-events.prod</div>
+          <div class="es-status idle" id="es-status-0">IDLE</div>
+        </div>
+        <div class="event-log" id="log-0"></div>
+      </div>
+      <div class="data-cards" id="cards-0">
+        <div class="data-card" id="dc0-0"><div class="dc-label">events ingested</div><div class="dc-value" id="dcv0-0">—</div><div class="dc-delta" id="dcd0-0"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb0-0" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc0-1"><div class="dc-label">sources active</div><div class="dc-value" id="dcv0-1">—</div><div class="dc-delta" id="dcd0-1"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb0-1" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc0-2"><div class="dc-label">throughput</div><div class="dc-value" id="dcv0-2">—</div><div class="dc-delta" id="dcd0-2"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb0-2" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc0-3"><div class="dc-label">DLQ events</div><div class="dc-value" id="dcv0-3">—</div><div class="dc-delta" id="dcd0-3"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb0-3" style="width:0%"></div></div></div>
+      </div>
+      <button class="action-btn" id="btn-0" onclick="runPhase(0)">
+        <span class="btn-icon">▶</span> TRIGGER EXTRACTION
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Pulls events from Kafka, DB, Catalog API & S3 simultaneously</div>
+    </div>
+
+    <!-- ═══ PHASE 1: VALIDATE ═══ -->
+    <div class="phase-content" id="phase-1">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(245,200,66,0.1);border-color:rgba(245,200,66,0.4);color:var(--gold);">🛡️</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 2 of 9</div>
+          <div class="phase-title">VALIDATE</div>
+          <div class="phase-subtitle">schema enforcement · dead letter queue · avro contracts</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div>
+          <div class="es-dot" style="background:var(--gold)"></div>
+          <div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">schema-registry · avro validator · confluent v7.4</div>
+          <div class="es-status idle" id="es-status-1">IDLE</div>
+        </div>
+        <div class="event-log" id="log-1"></div>
+      </div>
+      <div class="data-cards">
+        <div class="data-card" id="dc1-0"><div class="dc-label">events validated</div><div class="dc-value" id="dcv1-0">—</div><div class="dc-delta" id="dcd1-0"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb1-0" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc1-1"><div class="dc-label">schema violations</div><div class="dc-value" id="dcv1-1">—</div><div class="dc-delta" id="dcd1-1"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb1-1" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc1-2"><div class="dc-label">routed to DLQ</div><div class="dc-value" id="dcv1-2">—</div><div class="dc-delta" id="dcd1-2"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb1-2" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc1-3"><div class="dc-label">pass rate</div><div class="dc-value" id="dcv1-3">—</div><div class="dc-delta" id="dcd1-3"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb1-3" style="width:0%"></div></div></div>
+      </div>
+      <button class="action-btn" id="btn-1" onclick="runPhase(1)">
+        <span class="btn-icon">🛡️</span> RUN SCHEMA VALIDATION
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Enforces Avro schema on all 4.2B events · Malformed events → Dead Letter Queue</div>
+    </div>
+
+    <!-- ═══ PHASE 2: CLEAN ═══ -->
+    <div class="phase-content" id="phase-2">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(168,85,247,0.1);border-color:rgba(168,85,247,0.4);color:var(--purple);">🧹</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 3 of 9</div>
+          <div class="phase-title">CLEAN</div>
+          <div class="phase-subtitle">deduplication · bot filtering · null handling · type coercion</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">spark-job · cleaning-pipeline · cluster: 48 executors</div>
+          <div class="es-status idle" id="es-status-2">IDLE</div>
+        </div>
+        <div class="event-log" id="log-2"></div>
+      </div>
+      <div class="data-cards">
+        <div class="data-card" id="dc2-0"><div class="dc-label">duplicates removed</div><div class="dc-value red" id="dcv2-0">—</div><div class="dc-delta" id="dcd2-0"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb2-0" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc2-1"><div class="dc-label">bots filtered</div><div class="dc-value red" id="dcv2-1">—</div><div class="dc-delta" id="dcd2-1"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb2-1" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc2-2"><div class="dc-label">nulls imputed</div><div class="dc-value gold" id="dcv2-2">—</div><div class="dc-delta" id="dcd2-2"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb2-2" style="width:0%"></div></div></div>
+        <div class="data-card" id="dc2-3"><div class="dc-label">clean events</div><div class="dc-value teal" id="dcv2-3">—</div><div class="dc-delta" id="dcd2-3"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb2-3" style="width:0%"></div></div></div>
+      </div>
+      <button class="action-btn" id="btn-2" onclick="runPhase(2)" style="background:var(--purple)">
+        <span class="btn-icon">🧹</span> RUN CLEANING PIPELINE
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Dedup by composite key · 1000+ events/hr = bot flag · coerce ID types</div>
+    </div>
+
+    <!-- ═══ PHASE 3: FEATURE ENG ═══ -->
+    <div class="phase-content" id="phase-3">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(79,156,249,0.1);border-color:rgba(79,156,249,0.4);color:var(--blue);">⚙️</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 4 of 9</div>
+          <div class="phase-title">FEATURE ENGINEERING</div>
+          <div class="phase-subtitle">signal extraction · cyclical encoding · implicit interpretation</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">spark · feature-engine · user NF_28834910</div>
+          <div class="es-status idle" id="es-status-3">IDLE</div>
+        </div>
+        <div class="event-log" id="log-3"></div>
+      </div>
+      <div class="feature-table" id="feature-table-3" style="display:none">
+        <div class="ft-row head" style="grid-template-columns:2fr 1fr 1fr 2fr">
+          <div class="ft-cell">Feature Name</div><div class="ft-cell">Value</div><div class="ft-cell">Type</div><div class="ft-cell">Engineering Note</div>
+        </div>
+      </div>
+      <button class="action-btn" id="btn-3" onclick="runPhase(3)" style="background:#1D4ED8">
+        <span class="btn-icon">⚙️</span> COMPUTE USER FEATURES
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Recency, frequency, dwell time, cyclical time encoding, category affinity</div>
+    </div>
+
+    <!-- ═══ PHASE 4: NEG SAMPLING ═══ -->
+    <div class="phase-content" id="phase-4">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(229,9,20,0.1);border-color:rgba(229,9,20,0.4);color:var(--red);">🎯</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 5 of 9</div>
+          <div class="phase-title">NEGATIVE SAMPLING</div>
+          <div class="phase-subtitle">popularity-weighted · contrast generation · hard negatives</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">sampler · popularity-weighted · ratio 1:4 pos:neg</div>
+          <div class="es-status idle" id="es-status-4">IDLE</div>
+        </div>
+        <div class="event-log" id="log-4"></div>
+      </div>
+      <div class="sampling-grid" id="sampling-grid"></div>
+      <div style="display:flex;gap:16px;margin-bottom:16px;font-family:var(--font-mono);font-size:11px;">
+        <span style="color:var(--teal)">■ Positive (interacted)</span>
+        <span style="color:var(--red)">■ Negative (sampled)</span>
+        <span style="color:var(--bg3)">■ Unsampled</span>
+      </div>
+      <button class="action-btn" id="btn-4" onclick="runPhase(4)" style="background:#7C2D12">
+        <span class="btn-icon">🎯</span> GENERATE NEGATIVE SAMPLES
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Sample 4 negatives per positive · popular items = hard negatives for better discrimination</div>
+    </div>
+
+    <!-- ═══ PHASE 5: TEMPORAL SPLIT ═══ -->
+    <div class="phase-content" id="phase-5">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(245,200,66,0.1);border-color:rgba(245,200,66,0.4);color:var(--gold);">⏱️</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 6 of 9</div>
+          <div class="phase-title">TEMPORAL SPLIT</div>
+          <div class="phase-subtitle">no leakage · train / val / test by time · correct evaluation</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">temporal-splitter · cutoff enforcer · anti-leakage guard</div>
+          <div class="es-status idle" id="es-status-5">IDLE</div>
+        </div>
+        <div class="event-log" id="log-5"></div>
+      </div>
+      <div id="split-visual" style="display:none;margin-bottom:24px;">
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:1px;">6 months of interaction data — temporal split</div>
+        <div class="split-bar">
+          <div class="split-seg" id="ss-train" style="width:0%;background:rgba(0,201,167,0.7);color:#fff;"></div>
+          <div class="split-seg" id="ss-val" style="width:0%;background:rgba(245,200,66,0.7);color:#000;"></div>
+          <div class="split-seg" id="ss-test" style="width:0%;background:rgba(229,9,20,0.7);color:#fff;"></div>
+        </div>
+        <div class="split-legend" style="margin-top:10px;">
+          <div class="sl-item"><div class="sl-dot" style="background:rgba(0,201,167,0.7)"></div><span style="color:var(--teal)">Train  80%  (Jan–Oct)</span></div>
+          <div class="sl-item"><div class="sl-dot" style="background:rgba(245,200,66,0.7)"></div><span style="color:var(--gold)">Val  10%  (Nov)</span></div>
+          <div class="sl-item"><div class="sl-dot" style="background:rgba(229,9,20,0.7)"></div><span style="color:var(--red)">Test  10%  (Dec)</span></div>
+        </div>
+      </div>
+      <button class="action-btn" id="btn-5" onclick="runPhase(5)" style="background:#854D0E">
+        <span class="btn-icon">⏱️</span> APPLY TEMPORAL SPLIT
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Strict time cutoff · NO random split · prevents future leakage into training set</div>
+    </div>
+
+    <!-- ═══ PHASE 6: FEATURE STORE ═══ -->
+    <div class="phase-content" id="phase-6">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(0,201,167,0.1);border-color:rgba(0,201,167,0.4);color:var(--teal);">🏪</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 7 of 9</div>
+          <div class="phase-title">FEATURE STORE</div>
+          <div class="phase-subtitle">feast · offline parquet · online redis · no training-serving skew</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">feast-server · materializing offline → online store</div>
+          <div class="es-status idle" id="es-status-6">IDLE</div>
+        </div>
+        <div class="event-log" id="log-6"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;" id="store-cards" style="display:none">
+        <div class="data-card" id="dc6-offline">
+          <div class="dc-label">offline store (S3 / Parquet)</div>
+          <div class="dc-value teal" id="dcv6-offline">—</div>
+          <div class="dc-delta" id="dcd6-offline" style="color:var(--muted);font-family:var(--font-mono);font-size:11px;margin-top:4px;">batch training data</div>
+          <div class="dc-bar"><div class="dc-bar-fill" id="dcb6-offline" style="width:0%"></div></div>
+        </div>
+        <div class="data-card" id="dc6-online">
+          <div class="dc-label">online store (Redis)</div>
+          <div class="dc-value gold" id="dcv6-online">—</div>
+          <div class="dc-delta" id="dcd6-online" style="color:var(--muted);font-family:var(--font-mono);font-size:11px;margin-top:4px;">real-time serving</div>
+          <div class="dc-bar"><div class="dc-bar-fill" id="dcb6-online" style="width:0%;background:var(--gold)"></div></div>
+        </div>
+      </div>
+      <button class="action-btn" id="btn-6" onclick="runPhase(6)" style="background:#0D7A6A">
+        <span class="btn-icon">🏪</span> MATERIALIZE TO FEATURE STORE
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">Writes Parquet to S3 (training) + materializes to Redis (serving) — zero skew</div>
+    </div>
+
+    <!-- ═══ PHASE 7: TRAIN ═══ -->
+    <div class="phase-content" id="phase-7">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(168,85,247,0.1);border-color:rgba(168,85,247,0.4);color:var(--purple);">🧠</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">ETL Phase 8 of 9</div>
+          <div class="phase-title">MODEL TRAINING</div>
+          <div class="phase-subtitle">two-tower network · pytorch · gpu cluster · mlflow tracking</div>
+        </div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">pytorch-trainer · two-tower · 8x A100 GPU cluster</div>
+          <div class="es-status idle" id="es-status-7">IDLE</div>
+        </div>
+        <div class="event-log" id="log-7"></div>
+      </div>
+      <div class="data-cards">
+        <div class="data-card" id="dc7-0"><div class="dc-label">epoch</div><div class="dc-value" id="dcv7-0">—</div><div class="dc-delta" id="dcd7-0"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb7-0" style="width:0%;background:var(--purple)"></div></div></div>
+        <div class="data-card" id="dc7-1"><div class="dc-label">train loss</div><div class="dc-value gold" id="dcv7-1">—</div><div class="dc-delta" id="dcd7-1"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb7-1" style="width:0%;background:var(--gold)"></div></div></div>
+        <div class="data-card" id="dc7-2"><div class="dc-label">Recall@10</div><div class="dc-value teal" id="dcv7-2">—</div><div class="dc-delta" id="dcd7-2"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb7-2" style="width:0%;background:var(--teal)"></div></div></div>
+        <div class="data-card" id="dc7-3"><div class="dc-label">NDCG@10</div><div class="dc-value blue" id="dcv7-3">—</div><div class="dc-delta" id="dcd7-3"></div><div class="dc-bar"><div class="dc-bar-fill" id="dcb7-3" style="width:0%;background:var(--blue)"></div></div></div>
+      </div>
+      <button class="action-btn" id="btn-7" onclick="runPhase(7)" style="background:#4C1D95">
+        <span class="btn-icon">🧠</span> TRAIN TWO-TOWER MODEL
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">User tower + Item tower · BPR loss · in-batch negatives · 50 epochs</div>
+    </div>
+
+    <!-- ═══ PHASE 8: RECOMMEND ═══ -->
+    <div class="phase-content" id="phase-8">
+      <div class="phase-header">
+        <div class="phase-icon" style="background:rgba(245,200,66,0.1);border-color:rgba(245,200,66,0.4);color:var(--gold);">🎬</div>
+        <div class="phase-title-block">
+          <div class="phase-etl-tag">Final Phase 9 of 9</div>
+          <div class="phase-title">RECOMMEND</div>
+          <div class="phase-subtitle">ANN retrieval · re-ranking · personalized homepage</div>
+        </div>
+      </div>
+      <div class="final-results" id="final-results">
+        <div class="fr-title">Arjun's Personalized Feed</div>
+        <div class="fr-main">Ready to <span>Score</span></div>
+        <div class="fr-sub">FAISS ANN retrieval · Two-Tower scoring · Re-rank by context</div>
+      </div>
+      <div class="event-stream">
+        <div class="event-stream-header">
+          <div class="es-dot" style="background:var(--red)"></div><div class="es-dot" style="background:var(--gold)"></div><div class="es-dot" style="background:var(--teal)"></div>
+          <div class="es-title">inference-api · FAISS ANN · 200ms SLA</div>
+          <div class="es-status idle" id="es-status-8">IDLE</div>
+        </div>
+        <div class="event-log" id="log-8"></div>
+      </div>
+      <div class="rec-cards" id="rec-cards"></div>
+      <div style="height:16px"></div>
+      <button class="action-btn" id="btn-8" onclick="runPhase(8)" style="background:linear-gradient(135deg,#E50914,#8B0000)">
+        <span class="btn-icon">🎬</span> GENERATE RECOMMENDATIONS
+      </button>
+      <div class="btn-sub" style="margin-top:8px;">FAISS top-500 candidates → Two-Tower scorer → Context re-ranker → Top-10 served</div>
+    </div>
+
+  </div><!-- /stage -->
+
+  <!-- SIDEBAR -->
+  <div class="sidebar">
+
+    <!-- Pipeline Progress -->
+    <div class="sidebar-section">
+      <div class="ss-header" style="color:var(--red)">Pipeline Progress</div>
+      <div class="ss-body">
+        <div class="progress-steps" id="progressSteps">
+          <div class="prog-step active" id="ps-0"><div class="prog-dot">01</div><div class="prog-info"><div class="prog-name">Extract</div><div class="prog-desc">kafka + db + s3</div></div></div>
+          <div class="prog-step" id="ps-1"><div class="prog-dot">02</div><div class="prog-info"><div class="prog-name">Validate</div><div class="prog-desc">avro schema · DLQ</div></div></div>
+          <div class="prog-step" id="ps-2"><div class="prog-dot">03</div><div class="prog-info"><div class="prog-name">Clean</div><div class="prog-desc">dedup · bots · nulls</div></div></div>
+          <div class="prog-step" id="ps-3"><div class="prog-dot">04</div><div class="prog-info"><div class="prog-name">Feature Engineering</div><div class="prog-desc">dwell · recency · cyclical</div></div></div>
+          <div class="prog-step" id="ps-4"><div class="prog-dot">05</div><div class="prog-info"><div class="prog-name">Negative Sampling</div><div class="prog-desc">popularity-weighted</div></div></div>
+          <div class="prog-step" id="ps-5"><div class="prog-dot">06</div><div class="prog-info"><div class="prog-name">Temporal Split</div><div class="prog-desc">train/val/test</div></div></div>
+          <div class="prog-step" id="ps-6"><div class="prog-dot">07</div><div class="prog-info"><div class="prog-name">Feature Store</div><div class="prog-desc">feast · s3 · redis</div></div></div>
+          <div class="prog-step" id="ps-7"><div class="prog-dot">08</div><div class="prog-info"><div class="prog-name">Train</div><div class="prog-desc">two-tower · pytorch</div></div></div>
+          <div class="prog-step" id="ps-8"><div class="prog-dot">09</div><div class="prog-info"><div class="prog-name">Recommend</div><div class="prog-desc">FAISS · ANN · serve</div></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Metrics -->
+    <div class="sidebar-section">
+      <div class="ss-header" style="color:var(--teal)">Live Pipeline Metrics</div>
+      <div class="ss-body">
+        <div class="mini-metrics">
+          <div class="mm-row"><span class="mm-label">raw events</span><span class="mm-val gold" id="mm-raw">—</span></div>
+          <div class="mm-row"><span class="mm-label">clean events</span><span class="mm-val teal" id="mm-clean">—</span></div>
+          <div class="mm-row"><span class="mm-label">features computed</span><span class="mm-val blue" id="mm-feats">—</span></div>
+          <div class="mm-row"><span class="mm-label">training samples</span><span class="mm-val gold" id="mm-samples">—</span></div>
+          <div class="mm-row"><span class="mm-label">model Recall@10</span><span class="mm-val teal" id="mm-recall">—</span></div>
+          <div class="mm-row"><span class="mm-label">inference latency</span><span class="mm-val blue" id="mm-latency">—</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Concept Box -->
+    <div class="sidebar-section">
+      <div class="ss-header" style="color:var(--blue)" id="concept-title">Key Concept</div>
+      <div class="ss-body">
+        <div id="concept-body" style="font-size:13px;color:var(--muted);line-height:1.6;font-family:var(--font-body);">
+          Press <span style="color:var(--red);font-family:var(--font-mono)">Trigger</span> on the left to start the pipeline. Each phase reveals a core ETL concept behind Netflix's recommendation engine.
+        </div>
+      </div>
+    </div>
+
+    <!-- Reset -->
+    <button onclick="resetAll()" style="background:none;border:1px solid var(--border);border-radius:8px;padding:10px;color:var(--muted);font-family:var(--font-mono);font-size:12px;cursor:pointer;transition:all 0.2s;" onmouseover="this.style.borderColor='var(--red)';this.style.color='var(--red)'" onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--muted)'">
+      ↺ Reset Pipeline
+    </button>
+
+  </div>
+</div>
+
+<!-- Complete Banner -->
+<div id="complete-banner">
+  🎬 Pipeline complete · Arjun's homepage is personalized · 200ms end-to-end
+</div>
+
+<script>
+let currentPhase = 0;
+let phasesDone = [];
+let timers = [];
+
+const concepts = [
+  { title: "Kafka Event Streaming", body: "Apache Kafka ingests <strong style='color:var(--gold)'>1M+ events/sec</strong> from Netflix's app. Each click, pause, scroll, and search is a Kafka message. Durability guarantees mean no event is lost even if downstream processors crash." },
+  { title: "Schema Validation & DLQ", body: "Every event must match an <strong style='color:var(--gold)'>Avro schema</strong> contract. Events that fail — null timestamps, wrong types, missing fields — go to a <strong style='color:var(--red)'>Dead Letter Queue</strong> for debugging, not the trash. This is the first quality gate." },
+  { title: "Data Cleaning", body: "Raw data is <em>always</em> dirty. Netflix sees <strong style='color:var(--red)'>300M duplicate events</strong> from SDK retry bugs, 80M bot events, and 200M null timestamps. A model trained on these learns wrong patterns — duplicates inflate item popularity artificially." },
+  { title: "Feature Engineering", body: "Raw columns aren't features. <strong style='color:var(--gold)'>Dwell time ratio</strong> (watched 47/50 min = 0.94) is more meaningful than a raw timestamp. <strong style='color:var(--teal)'>Cyclical encoding</strong> ensures hour 23 and hour 0 are adjacent in feature space — not 23 apart." },
+  { title: "Negative Sampling", body: "Training data only has <em>positive</em> interactions. A model needs contrast — what did the user <em>not</em> want? <strong style='color:var(--gold)'>Popularity-weighted sampling</strong> picks popular items as negatives — harder to reject, producing more discriminative models." },
+  { title: "Temporal Split (Critical!)", body: "A random split causes <strong style='color:var(--red)'>temporal leakage</strong> — the model sees future patterns. The correct approach: train on Jan–Oct, validate on Nov, test on Dec. Evaluation mirrors how the model will be used in production: predict the future." },
+  { title: "Feature Store (Feast)", body: "Features are defined <em>once</em> and used for both training and serving. Without this, a subtle timezone bug between Spark SQL (training) and Python/Redis (serving) causes <strong style='color:var(--red)'>training-serving skew</strong> — silent performance degradation." },
+  { title: "Two-Tower Model Training", body: "A <strong style='color:var(--purple)'>User Tower</strong> encodes user features → user embedding. An <strong style='color:var(--gold)'>Item Tower</strong> encodes item features → item embedding. Dot product = relevance score. BPR loss optimizes ranking. NDCG@10 is the evaluation metric." },
+  { title: "ANN Retrieval & Serving", body: "<strong style='color:var(--gold)'>FAISS</strong> retrieves top-500 candidate items via Approximate Nearest Neighbor search on item embeddings. The Two-Tower model scores each. A context re-ranker adjusts for time-of-day, device, and session. Top-10 served in <strong style='color:var(--teal)'>&lt;200ms</strong>." },
+];
+
+function goPhase(n) {
+  document.querySelectorAll('.phase-content').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.phase-tab').forEach(t => t.classList.remove('active'));
+  document.getElementById('phase-'+n).classList.add('active');
+  document.querySelector('[data-phase="'+n+'"]').classList.add('active');
+  document.querySelectorAll('.prog-step').forEach((s,i) => {
+    s.classList.remove('active');
+    if (phasesDone.includes(i)) s.classList.add('completed'); else s.classList.remove('completed');
+  });
+  document.getElementById('ps-'+n).classList.add('active');
+  if(phasesDone.includes(n)) document.getElementById('ps-'+n).classList.add('completed');
+  currentPhase = n;
+  document.getElementById('concept-title').textContent = concepts[n].title;
+  document.getElementById('concept-body').innerHTML = concepts[n].body;
+}
+
+function addLog(logId, tag, msg, delay) {
+  return new Promise(res => {
+    const t = setTimeout(() => {
+      const log = document.getElementById(logId);
+      const now = new Date();
+      const ts = now.toTimeString().split(' ')[0];
+      const line = document.createElement('div');
+      line.className = 'log-line';
+      line.innerHTML = `<span class="log-time">${ts}</span><span class="log-tag ${tag}">${tag.toUpperCase()}</span><span class="log-msg">${msg}</span>`;
+      log.appendChild(line);
+      log.scrollTop = log.scrollHeight;
+      res();
+    }, delay);
+    timers.push(t);
+  });
+}
+
+function setCard(id, value, delta, color, barPct) {
+  const el = document.getElementById(id);
+  if(!el) return;
+  el.textContent = value;
+  if(color) el.className = 'dc-value '+color;
+  const bar = document.getElementById(id.replace('dcv','dcb'));
+  const dlt = document.getElementById(id.replace('dcv','dcd'));
+  if(bar) { setTimeout(()=>{ bar.style.width = barPct+'%'; }, 100); }
+  if(dlt && delta) { dlt.textContent = delta; dlt.className = 'dc-delta '+(delta.startsWith('+')&&!delta.includes('err')?'pos':'neg'); }
+}
+
+function setStatus(id, state) {
+  const el = document.getElementById('es-status-'+id);
+  if(!el) return;
+  el.className = 'es-status '+state;
+  el.textContent = state.toUpperCase();
+}
+
+function animateMM(id, val) {
+  document.getElementById(id).textContent = val;
+}
+
+// ─── PHASE RUNNERS ───────────────────────────────
+
+async function runPhase(n) {
+  const btn = document.getElementById('btn-'+n);
+  btn.disabled = true;
+  setStatus(n, 'running');
+
+  if(n === 0) await runExtract();
+  else if(n === 1) await runValidate();
+  else if(n === 2) await runClean();
+  else if(n === 3) await runFeatures();
+  else if(n === 4) await runNegSampling();
+  else if(n === 5) await runTemporalSplit();
+  else if(n === 6) await runFeatureStore();
+  else if(n === 7) await runTrain();
+  else if(n === 8) await runRecommend();
+
+  setStatus(n, 'done');
+  phasesDone.push(n);
+  document.querySelector('[data-phase="'+n+'"]').classList.add('completed');
+  document.getElementById('ps-'+n).classList.add('completed');
+
+  if(n < 8) {
+    const nextBtn = document.querySelector('[data-phase="'+(n+1)+'"]');
+    if(nextBtn) {
+      nextBtn.style.boxShadow = '0 0 12px rgba(0,201,167,0.4)';
+      setTimeout(()=>{ nextBtn.style.boxShadow=''; }, 2000);
+    }
+  }
+  if(n === 8) {
+    document.getElementById('complete-banner').style.display = 'block';
+    setTimeout(()=>{ document.getElementById('complete-banner').style.display='none'; }, 5000);
+  }
+}
+
+async function runExtract() {
+  const nodes = ['fn-kafka','fn-db','fn-catalog','fn-s3','fn-sink'];
+  const arrows = document.querySelectorAll('#flow0 .flow-arrow');
+  const logs = [
+    [0,   'info', 'Connecting to Kafka broker: <span class="val">kafka-prod-01.netflix.com:9092</span>'],
+    [400, 'info', 'Subscribed to topic: <span class="key">netflix.user-events.prod</span>'],
+    [900, 'ok',   'Consuming partition 0–47 · offset: <span class="val">8,204,991,023</span>'],
+    [1400,'info', 'Pulling transactional DB: <span class="key">nf-watch-history-rds.us-east-1</span>'],
+    [1900,'ok',   'DB snapshot: <span class="val">1.2B rows</span> watch history extracted'],
+    [2400,'info', 'Calling Catalog API: <span class="key">catalog.netflix.net/v3/items</span>'],
+    [2900,'ok',   'Item metadata: <span class="val">17,412 titles</span> · genres, cast, runtime fetched'],
+    [3400,'info', 'Reading S3 archive: <span class="key">s3://nf-events-archive/2024/</span>'],
+    [3900,'ok',   'Archive loaded: <span class="val">3.0B historical events</span> (6 months)'],
+    [4400,'ok',   'All sources merged → <span class="val">4.2B raw events</span> in staging area'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-0', t, m, d));
+
+  nodes.forEach((id,i) => setTimeout(()=>{ document.getElementById(id).classList.add('lit'); if(arrows[i]) arrows[i].classList.add('lit'); }, i*800+200));
+
+  setTimeout(()=>{ setCard('dcv0-0','4.2B','+4,200M events','teal',100); }, 4600);
+  setTimeout(()=>{ setCard('dcv0-1','4 / 4','+all sources','teal',100); }, 4900);
+  setTimeout(()=>{ setCard('dcv0-2','1.1M/s','+throughput','teal',80); }, 5200);
+  setTimeout(()=>{ setCard('dcv0-3','2.1M','schema errors','red',5); document.getElementById('dc0-3').classList.add('error'); }, 5500);
+  setTimeout(()=>{ animateMM('mm-raw','4.2B'); }, 5500);
+  return new Promise(r => setTimeout(r, 6000));
+}
+
+async function runValidate() {
+  const logs = [
+    [0,   'info', 'Loading Avro schema: <span class="val">UserInteractionEvent v2.4</span>'],
+    [500, 'info', 'Required fields: <span class="key">user_id, item_id, event_type, event_time, session_id</span>'],
+    [1100,'proc', 'Validating batch 1/48: <span class="val">87.5M events</span>'],
+    [1800,'warn', 'Field violation: <span class="err-text">event_time is null</span> in <span class="val">12.4M</span> records → DLQ'],
+    [2400,'warn', 'Type mismatch: <span class="err-text">item_id expected int64, got string</span> in <span class="val">3.2M</span> records → DLQ'],
+    [2900,'proc', 'Schema coercion attempted for <span class="val">8.1M</span> recoverable events'],
+    [3500,'ok',   'Coercion successful: <span class="val">8.1M events</span> recovered and re-queued'],
+    [4200,'ok',   'Validation complete: <span class="val">4.185B events</span> pass · <span class="err-text">15.2M → DLQ</span>'],
+    [4800,'info', 'DLQ alert sent → <span class="key">data-eng@netflix.com</span>'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-1', t, m, d));
+  setTimeout(()=>{ setCard('dcv1-0','4.185B','+99.6% valid','teal',99); }, 4400);
+  setTimeout(()=>{ setCard('dcv1-1','15.2M','schema violations','red',0.4); document.getElementById('dc1-1').classList.add('error'); }, 4700);
+  setTimeout(()=>{ setCard('dcv1-2','15.2M','routed safely','red',0.4); document.getElementById('dc1-2').classList.add('warn'); }, 5000);
+  setTimeout(()=>{ setCard('dcv1-3','99.6%','+valid events','teal',99); }, 5300);
+  return new Promise(r => setTimeout(r, 5500));
+}
+
+async function runClean() {
+  const logs = [
+    [0,   'proc', 'Spark job submitted: <span class="key">cleaning-pipeline-v3</span> · 48 executors · 192 cores'],
+    [600, 'info', 'Stage 1: Deduplication by composite key <span class="val">(user_id, item_id, event_type, ±5min window)</span>'],
+    [1400,'warn', 'Duplicates detected: <span class="err-text">287M duplicate events</span> (SDK retry bug #NF-8821)'],
+    [2000,'ok',   'Dedup complete: <span class="val">287M rows removed</span>'],
+    [2600,'info', 'Stage 2: Bot detection → threshold: <span class="val">&gt;1000 events/hour per user</span>'],
+    [3200,'warn', '<span class="err-text">82M events</span> from <span class="val">41,200 bot accounts</span> flagged and removed'],
+    [3800,'info', 'Stage 3: Null imputation → <span class="key">median strategy</span> for numerics · mode for categoricals'],
+    [4500,'ok',   'Nulls imputed in <span class="val">198M records</span> · no rows dropped'],
+    [5200,'info', 'Stage 4: Type coercion → item_id unified to <span class="key">int64</span> across all sources'],
+    [5900,'ok',   'Clean dataset: <span class="val">3.816B events</span> ready for feature engineering'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-2', t, m, d));
+  setTimeout(()=>{ setCard('dcv2-0','287M','-287M events','red',7); }, 2200);
+  setTimeout(()=>{ setCard('dcv2-1','82M','-82M bot events','red',2); }, 3400);
+  setTimeout(()=>{ setCard('dcv2-2','198M','+nulls filled','gold',5); }, 4700);
+  setTimeout(()=>{ setCard('dcv2-3','3.816B','+clean events','teal',90); }, 6100);
+  setTimeout(()=>{ animateMM('mm-clean','3.816B'); }, 6200);
+  return new Promise(r => setTimeout(r, 6500));
+}
+
+async function runFeatures() {
+  const table = document.getElementById('feature-table-3');
+  table.style.display = 'block';
+  const logs = [
+    [0,   'proc', 'Computing feature vector for user <span class="val">NF_28834910</span> (Arjun M.)'],
+    [600, 'info', 'Feature: <span class="key">user_recency</span> → days since last interaction'],
+    [1200,'ok',   'user_recency = <span class="val">1.0 days</span> (watched yesterday at 23:42 IST)'],
+    [1800,'info', 'Feature: <span class="key">dwell_time_ratio</span> → watched 47 of 50 min = 0.94'],
+    [2400,'ok',   'dwell_time_ratio = <span class="val">0.94</span> (strong positive signal)'],
+    [3000,'info', 'Feature: <span class="key">time_of_day_sin / cos</span> → cyclical hour encoding'],
+    [3600,'ok',   'hour 23 → sin=<span class="val">−0.97</span>, cos=<span class="val">0.26</span> (adjacent to midnight)'],
+    [4200,'info', 'Feature: <span class="key">genre_affinity_vector</span> → [thriller:0.82, sci-fi:0.71, drama:0.44]'],
+    [4800,'ok',   'Category affinity computed from <span class="val">847 past interactions</span>'],
+    [5400,'info', 'Feature: <span class="key">item_popularity_7d</span> → rolling interaction count normalized'],
+    [6000,'ok',   'Feature vector complete: <span class="val">48 dimensions</span> for user NF_28834910'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-3', t, m, d));
+
+  const features = [
+    ['user_recency_days','1.0','float32','Days since last watch · lower = more active'],
+    ['dwell_time_ratio','0.94','float32','watch_duration / content_duration · strong positive signal'],
+    ['time_sin','−0.97','float32','sin(2π × hour/24) · cyclical time encoding'],
+    ['time_cos','0.26','float32','cos(2π × hour/24) · avoids 23→0 discontinuity'],
+    ['genre_thriller','0.82','float32','Weighted affinity from last 6 months of watches'],
+    ['genre_scifi','0.71','float32','Weighted affinity from last 6 months of watches'],
+    ['session_length','7','int32','Items interacted in current session'],
+    ['days_active_30d','22','int32','Active days in last 30 days · engagement proxy'],
+    ['item_pop_7d','0.88','float32','Normalized popularity of last item in rolling 7d window'],
+    ['user_embedding_dim0..47','[...]','float32[48]','Dense user representation from previous model run'],
+  ];
+
+  features.forEach(([name,val,type,note], i) => {
+    setTimeout(()=>{
+      const row = document.createElement('div');
+      row.className = 'ft-row'+(i%2===0?' highlight':'');
+      row.style.gridTemplateColumns = '2fr 1fr 1fr 2fr';
+      row.innerHTML = `<div class="ft-cell name">${name}</div><div class="ft-cell val">${val}</div><div class="ft-cell type">${type}</div><div class="ft-cell note">${note}</div>`;
+      table.appendChild(row);
+    }, 600 + i * 500);
+  });
+
+  setTimeout(()=>{ animateMM('mm-feats','48 dims'); }, 6200);
+  return new Promise(r => setTimeout(r, 7000));
+}
+
+async function runNegSampling() {
+  const grid = document.getElementById('sampling-grid');
+  grid.innerHTML = '';
+  const cells = [];
+  for(let i=0;i<200;i++){
+    const c = document.createElement('div');
+    c.className = 'sg-cell';
+    grid.appendChild(c);
+    cells.push(c);
+  }
+
+  const logs = [
+    [0,   'info', 'Positive interactions for NF_28834910: <span class="val">847 items</span> (6 months)'],
+    [600, 'info', 'Sampling strategy: <span class="key">popularity-weighted</span> · ratio 1 positive : 4 negatives'],
+    [1200,'proc', 'Total negatives to generate: <span class="val">3,388 samples</span>'],
+    [1800,'info', 'Sampling from catalog of <span class="val">17,412 titles</span> · weighted by interaction count'],
+    [2400,'warn', 'Filtering false negatives: items user may have watched but not logged'],
+    [3000,'ok',   'Hard negatives selected: <span class="val">top-200 popular items</span> user never touched'],
+    [3600,'ok',   'Negative sampling complete: <span class="val">3,388 hard negatives</span> generated'],
+    [4200,'info', 'Training pairs: <span class="val">4,235 total</span> (847 pos + 3,388 neg)'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-4', t, m, d));
+
+  // Animate the grid
+  let posCount = 0, negCount = 0;
+  const positiveIdx = new Set();
+  while(positiveIdx.size < 42) positiveIdx.add(Math.floor(Math.random()*200));
+
+  positiveIdx.forEach(idx => {
+    setTimeout(()=>{ cells[idx].classList.add('pos'); }, 800 + posCount++ * 30);
+  });
+
+  setTimeout(()=>{
+    let neg = 0;
+    for(let i=0;i<200;i++){
+      if(!positiveIdx.has(i) && neg < 160){
+        setTimeout(()=>{ cells[i].classList.add('neg'); }, neg*12);
+        neg++;
+      }
+    }
+  }, 2200);
+
+  setTimeout(()=>{ animateMM('mm-samples','4,235'); }, 4400);
+  return new Promise(r => setTimeout(r, 5000));
+}
+
+async function runTemporalSplit() {
+  document.getElementById('split-visual').style.display = 'block';
+  const logs = [
+    [0,   'info', 'Dataset: <span class="val">3.816B events</span> spanning Jan–Dec 2024'],
+    [700, 'warn', 'ANTI-PATTERN detected: Random split would cause <span class="err-text">temporal leakage</span>'],
+    [1400,'info', 'Applying temporal split at cutoff dates T1=<span class="val">Oct 31</span> · T2=<span class="val">Nov 30</span>'],
+    [2100,'ok',   'TRAIN set: Jan–Oct → <span class="val">3.05B events</span> (80%)'],
+    [2800,'ok',   'VALIDATION set: Nov → <span class="val">381M events</span> (10%)'],
+    [3500,'ok',   'TEST set: Dec → <span class="val">381M events</span> (10%) · held out completely'],
+    [4200,'info', 'Temporal integrity check: <span class="key">no future events in training set ✓</span>'],
+    [4800,'ok',   'Split complete · model will be evaluated on the future it never saw'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-5', t, m, d));
+  setTimeout(()=>{ document.getElementById('ss-train').style.width='80%'; document.getElementById('ss-train').textContent='TRAIN 80%'; }, 2300);
+  setTimeout(()=>{ document.getElementById('ss-val').style.width='10%'; document.getElementById('ss-val').textContent='VAL'; }, 3000);
+  setTimeout(()=>{ document.getElementById('ss-test').style.width='10%'; document.getElementById('ss-test').textContent='TEST'; }, 3700);
+  return new Promise(r => setTimeout(r, 5500));
+}
+
+async function runFeatureStore() {
+  const logs = [
+    [0,   'info', 'Feast feature store: <span class="key">feast-prod.netflix.internal</span>'],
+    [600, 'info', 'Feature view: <span class="val">user_behavioral_features</span> · 48 fields defined'],
+    [1300,'proc', 'Materializing offline store → <span class="key">s3://nf-feast-offline/features/2024-12-01/</span>'],
+    [2000,'ok',   'Parquet written: <span class="val">3.05B rows × 48 features</span> · 847 GB compressed'],
+    [2700,'proc', 'Materializing online store → <span class="key">Redis: nf-feast-online-prod.cache</span>'],
+    [3400,'ok',   'Redis populated: <span class="val">230M user vectors</span> · P99 lookup: 2.1ms'],
+    [4000,'info', 'Point-in-time joins configured: <span class="key">as-of timestamps enforced ✓</span>'],
+    [4600,'ok',   'Training-serving skew: <span class="val">ZERO</span> · single feature definition for both paths'],
+    [5200,'ok',   'Feature store materialization complete · pipeline ready for training'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-6', t, m, d));
+
+  setTimeout(()=>{
+    document.getElementById('dc6-offline').classList.add('active');
+    document.getElementById('dcv6-offline').textContent = '847 GB';
+    document.getElementById('dcb6-offline').style.width = '85%';
+  }, 2200);
+  setTimeout(()=>{
+    document.getElementById('dc6-online').classList.add('active');
+    document.getElementById('dcv6-online').textContent = '230M users';
+    document.getElementById('dcb6-online').style.width = '100%';
+  }, 3600);
+  return new Promise(r => setTimeout(r, 5800));
+}
+
+async function runTrain() {
+  const logs = [
+    [0,   'proc', 'Initializing Two-Tower architecture · PyTorch 2.1 · 8× NVIDIA A100 80GB'],
+    [700, 'info', 'User Tower: <span class="val">48-dim input → [256, 128] → 64-dim embedding</span>'],
+    [1400,'info', 'Item Tower: <span class="val">32-dim input → [256, 128] → 64-dim embedding</span>'],
+    [2000,'proc', 'Epoch 1/50 · BPR loss · in-batch negatives (batch=4096)'],
+    [2700,'ok',   'Epoch 10 · loss: <span class="val">0.412</span> · Recall@10: <span class="val">0.31</span>'],
+    [3400,'ok',   'Epoch 20 · loss: <span class="val">0.287</span> · Recall@10: <span class="val">0.48</span>'],
+    [4000,'ok',   'Epoch 35 · loss: <span class="val">0.194</span> · Recall@10: <span class="val">0.61</span>'],
+    [4600,'ok',   'Epoch 50 · loss: <span class="val">0.142</span> · Recall@10: <span class="val">0.71</span> · NDCG@10: <span class="val">0.68</span>'],
+    [5300,'info', 'MLflow run logged: <span class="key">run_id: nf-recsys-20241201-0847</span>'],
+    [6000,'ok',   'Model registered: <span class="val">two-tower-v14.2.1</span> → model registry ✓'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-7', t, m, d));
+
+  const epochs = [10,20,35,50];
+  const losses = ['0.412','0.287','0.194','0.142'];
+  const recalls = ['0.31','0.48','0.61','0.71'];
+  const ndcgs = ['0.29','0.44','0.58','0.68'];
+
+  epochs.forEach((ep,i) => {
+    setTimeout(()=>{
+      setCard('dcv7-0', ep+'/50', null, null, ep*2);
+      document.getElementById('dcb7-0').style.width = (ep*2)+'%';
+      setCard('dcv7-1', losses[i], null, 'gold', (1-parseFloat(losses[i]))*100);
+      setCard('dcv7-2', recalls[i], null, 'teal', parseFloat(recalls[i])*100);
+      setCard('dcv7-3', ndcgs[i], null, 'blue', parseFloat(ndcgs[i])*100);
+    }, 2800 + i*600);
+  });
+
+  setTimeout(()=>{ animateMM('mm-recall','71%'); }, 6200);
+  return new Promise(r => setTimeout(r, 6500));
+}
+
+async function runRecommend() {
+  document.getElementById('final-results').innerHTML = `
+    <div class="fr-title">Arjun's Personalized Feed — Generating...</div>
+    <div class="fr-main"><span>200ms</span> SLA</div>
+    <div class="fr-sub">FAISS ANN → Two-Tower scorer → Context re-ranker</div>
+  `;
+  const logs = [
+    [0,   'info', 'Inference request: user=<span class="val">NF_28834910</span> · context: <span class="key">mobile, 23:41 IST, Sunday</span>'],
+    [500, 'proc', 'Redis lookup: user feature vector fetched in <span class="val">1.8ms</span>'],
+    [1100,'proc', 'FAISS ANN search: top-<span class="val">500 candidates</span> from 17,412 titles · 12ms'],
+    [1700,'proc', 'Two-Tower scoring: 500 candidates scored in <span class="val">31ms</span>'],
+    [2300,'info', 'Context re-ranker: adjusting for <span class="key">late-night, mobile, thriller-preference</span>'],
+    [2900,'ok',   'Re-ranking complete · penalizing items watched in last 7 days'],
+    [3500,'ok',   'Top-10 recommendations generated · total latency: <span class="val">187ms</span>'],
+    [4000,'info', 'Logging impressions → <span class="key">Kafka: netflix.impressions.prod</span> (future training data)'],
+  ];
+  logs.forEach(([d,t,m]) => addLog('log-8', t, m, d));
+
+  const recs = [
+    {icon:'🔪', title:'Squid Game S2', meta:'Thriller · 2024 · 94% match', score:'97'},
+    {icon:'🚀', title:'3 Body Problem', meta:'Sci-Fi · 2024 · 91% match', score:'94'},
+    {icon:'🕵️', title:'Delhi Crime S3', meta:'Crime · Hindi · 89% match', score:'91'},
+    {icon:'👾', title:'Black Mirror S7', meta:'Sci-Fi Thriller · 87% match', score:'88'},
+    {icon:'🌙', title:'Dark S3', meta:'Sci-Fi Mystery · German · 85% match', score:'85'},
+  ];
+
+  const container = document.getElementById('rec-cards');
+  container.innerHTML = '';
+  recs.forEach((r,i) => {
+    const card = document.createElement('div');
+    card.className = 'rec-card';
+    card.innerHTML = `
+      <div class="rec-thumb" style="background:rgba(229,9,20,0.1)">${r.icon}</div>
+      <div class="rec-info">
+        <div class="rec-title">${r.title}</div>
+        <div class="rec-meta">${r.meta}</div>
+      </div>
+      <div class="rec-score">${r.score}</div>
+    `;
+    container.appendChild(card);
+    setTimeout(()=>{ card.classList.add('visible'); }, 3700 + i*200);
+  });
+
+  setTimeout(()=>{
+    document.getElementById('final-results').innerHTML = `
+      <div class="fr-title">Arjun's Personalized Feed — Ready</div>
+      <div class="fr-main"><span>187</span>ms</div>
+      <div class="fr-sub">5 titles served · 500B daily events → this moment</div>
+    `;
+    animateMM('mm-latency','187ms');
+  }, 4200);
+
+  return new Promise(r => setTimeout(r, 5000));
+}
+
+function resetAll() {
+  timers.forEach(clearTimeout);
+  timers = [];
+  phasesDone = [];
+  currentPhase = 0;
+
+  for(let i=0;i<9;i++){
+    const log = document.getElementById('log-'+i);
+    if(log) log.innerHTML = '';
+    const btn = document.getElementById('btn-'+i);
+    if(btn) btn.disabled = false;
+    setStatus(i,'idle');
+    document.querySelector('[data-phase="'+i+'"]').classList.remove('completed');
+  }
+  // Reset all cards
+  document.querySelectorAll('.dc-value').forEach(el=>el.textContent='—');
+  document.querySelectorAll('.dc-bar-fill').forEach(el=>el.style.width='0%');
+  document.querySelectorAll('.dc-delta').forEach(el=>el.textContent='');
+  document.querySelectorAll('.data-card').forEach(el=>{ el.classList.remove('active','error','warn'); });
+
+  // Reset flow nodes
+  document.querySelectorAll('.flow-node,.flow-arrow').forEach(el=>el.classList.remove('lit'));
+
+  // Reset sidebar metrics
+  ['mm-raw','mm-clean','mm-feats','mm-samples','mm-recall','mm-latency'].forEach(id=>{ document.getElementById(id).textContent='—'; });
+
+  // Reset split bar
+  ['ss-train','ss-val','ss-test'].forEach(id=>{ const el=document.getElementById(id); if(el){el.style.width='0%';el.textContent='';} });
+
+  // Reset feature table
+  const ft = document.getElementById('feature-table-3');
+  if(ft){ ft.style.display='none'; ft.querySelectorAll('.ft-row:not(.head)').forEach(r=>r.remove()); }
+
+  // Reset sampling grid
+  document.querySelectorAll('.sg-cell').forEach(c=>c.className='sg-cell');
+
+  // Reset store cards
+  ['dc6-offline','dc6-online'].forEach(id=>{ const el=document.getElementById(id); if(el)el.classList.remove('active'); });
+  ['dcv6-offline','dcv6-online'].forEach(id=>{ const el=document.getElementById(id); if(el)el.textContent='—'; });
+
+  // Reset recs
+  document.getElementById('rec-cards').innerHTML='';
+  document.getElementById('final-results').innerHTML=`<div class="fr-title">Arjun's Personalized Feed</div><div class="fr-main">Ready to <span>Score</span></div><div class="fr-sub">FAISS ANN retrieval · Two-Tower scoring · Re-rank by context</div>`;
+
+  document.getElementById('complete-banner').style.display='none';
+  goPhase(0);
+}
+
+// Init
+goPhase(0);
+</script>
+</body>
+</html>
